@@ -124,6 +124,11 @@ footer{text-align:center;color:var(--mut);font-size:12px;padding:18px}
 .pdf-mode .sig div{font-size:10.5px;width:190px}
 .pdf-mode .no-print{display:none!important}
 .pdf-mode p{font-size:9.5px!important;line-height:1.4!important}
+.nota-btn{border:1px dashed var(--sky2);background:#fff;color:var(--blue);border-radius:12px;padding:1px 8px;font-size:10.5px;font-weight:600;cursor:pointer;margin-left:6px;vertical-align:middle;white-space:nowrap}
+.nota-btn:hover{border-style:solid;border-color:var(--sky);background:#eef6fc}
+.nota-btn.on{border-style:solid;border-color:var(--accent);color:#8a4b0f;background:#fff8ef}
+.nota-txt{font-size:11.5px;font-style:italic;color:var(--mut);margin-top:3px;padding:3px 8px;border-left:3px solid var(--accent);background:#fffaf3;border-radius:0 6px 6px 0;white-space:pre-wrap;line-height:1.45}
+.nota-ed textarea{width:100%;min-height:58px;border:1px solid var(--sky2);border-radius:8px;padding:7px 10px;font:inherit;font-size:12.5px;resize:vertical}
 .help{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;background:var(--sky);color:#fff;font-size:10px;font-weight:700;cursor:help;margin-left:5px;vertical-align:middle}
 .login-bg{position:fixed;inset:0;background:linear-gradient(135deg,var(--navy),var(--navy2));display:flex;align-items:center;justify-content:center;z-index:999}
 .login-card{background:#fff;border-radius:14px;padding:30px 34px;width:360px;max-width:92vw;box-shadow:0 12px 40px rgba(0,0,0,.4);text-align:center}
@@ -375,7 +380,8 @@ let S={
  wpq:{m2:1500,prof:6.5,mes:8,mej:"NO",rec:30,mg:20,par:2,eval:0},
  apu:{},  // overrides {key:{mat,mo,eq}}
  qtyAdj:{}, // cantidades fijadas en el APU {"sistema||partida":{q,base}}
- apuExtra:[] // ítems adicionales y descuentos del APU [{tipo:"desc"|"cargo",nom,un,q,pu(CLP)}]
+ apuExtra:[], // ítems adicionales y descuentos del APU [{tipo:"desc"|"cargo",nom,un,q,pu(CLP)}]
+ notas:{} // notas por partida del Informe Ejecutivo {"sistema||partida":"texto"}
 };
 
 /* ═════════ CÁLCULOS (fórmulas idénticas a planilla MBA Siete Lagunas) ═════════ */
@@ -1351,7 +1357,7 @@ function goSub(s){curS=s;
 /* ════════ VERSIÓN Y ESTADO DE SINCRONIZACIÓN ════════
    El chip del encabezado indica la versión publicada de la app y si el proyecto
    abierto está guardado en la base de datos, tiene cambios pendientes o no hay conexión. */
-const APP_VER="1.77";
+const APP_VER="1.78";
 const SYNC={db:null,savedHash:null,savedAt:null,busy:false,err:""};
 const PROJ_IDS=["p_num","p_nom","p_ubi","p_cli","p_ing","p_rev","p_revn","p_fec","p_tipo","p_est","p_uf","p_gg","p_ut","p_iva"];
 function estadoHash(){                       // huella del proyecto en pantalla
@@ -1396,7 +1402,7 @@ function clearMod(m){
   else if(m==="mpa")S.mpa=[];
   else if(m==="apu"){S.apu={};S.qtyAdj={};S.apuExtra=[];renderAPU();return;}
   else if(m==="todo"){
-    S.mba=[];S.mbv=[];S.sn=[];S.apu={};S.qtyAdj={};S.apuExtra=[];
+    S.mba=[];S.mbv=[];S.sn=[];S.apu={};S.qtyAdj={};S.apuExtra=[];S.notas={};
     S.mp={per:[],placas:[],viga:{L:0,b:0,h:0,cuant:90}};
     S.mt={areas:[],mej:{A:0,h:0},mejC:[],geo:[]};
     S.fab={num:1,dias:5,rows:[]};
@@ -3570,6 +3576,32 @@ function wpqCard(){
 
 /* ═════════════════ INFORME EJECUTIVO ═════════════════ */
 let ch1,ch2;
+/* ════════ NOTAS POR PARTIDA (Informe Ejecutivo) ════════
+   Comentario u observación por partida; se muestra bajo el nombre de la partida en pantalla y en el PDF. */
+let NOTA_KEYS=[];
+const notaK=r=>r.sis+"||"+r.key;
+function notaDe(r){return String((S.notas||{})[notaK(r)]||"").trim();}
+function notaHTML(t){return String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+function notaEditar(i){
+  const k=NOTA_KEYS[i]; if(k==null)return;
+  const tr=document.getElementById("nrow-"+i); if(!tr)return;
+  const abierto=document.getElementById("ned-"+i); if(abierto){abierto.remove();return;}
+  const ed=document.createElement("tr"); ed.id="ned-"+i; ed.className=tr.className.split(" ").filter(c=>c.startsWith("sisrow-")).join(" ")+" nota-ed no-print";
+  ed.innerHTML=`<td></td><td colspan="5" style="background:#fffaf3"><textarea id="nta-${i}" placeholder="Comentario u observación para esta partida (aparece en el informe y en el PDF)">${notaHTML((S.notas||{})[k]||"")}</textarea>
+    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button class="btn sm" onclick="notaGuardar(${i})">Guardar nota</button>
+    ${(S.notas||{})[k]?`<button class="btn ghost sm" onclick="notaGuardar(${i},1)">Quitar nota</button>`:""}<button class="btn ghost sm" onclick="document.getElementById('ned-${i}').remove()">Cancelar</button></div></td>`;
+  tr.after(ed); const ta=document.getElementById("nta-"+i); if(ta){ta.focus(); ta.selectionStart=ta.selectionEnd=ta.value.length;}
+}
+function notaGuardar(i,quitar){
+  const k=NOTA_KEYS[i]; if(k==null)return; S.notas=S.notas||{};
+  const ta=document.getElementById("nta-"+i), v=quitar?"":String(ta?ta.value:"").trim();
+  if(v)S.notas[k]=v; else delete S.notas[k];
+  const ed=document.getElementById("ned-"+i); if(ed)ed.remove();
+  const box=document.getElementById("ntxt-"+i), btn=document.getElementById("nbtn-"+i);
+  if(box){box.innerHTML=v?"📝 "+notaHTML(v):""; box.style.display=v?"":"none";}
+  if(btn){btn.textContent=v?"✎ nota":"+ nota"; btn.classList.toggle("on",!!v);}
+  if(typeof pintarSync==="function")pintarSync();
+}
 /* Datos del informe ejecutivo — compartidos por la vista en pantalla y el PDF vectorial */
 function infoData(){
   let R=presup().filter(r=>r.sis!=="Fabricación de Anclajes"); // excluida del informe ejecutivo (cantidades del APU)
@@ -3609,7 +3641,7 @@ function renderInforme(){
   const {R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU,nAdj,subT,descT}=D;
   const sisRows=Object.entries(bySis).map(([s,v])=>
     `<tr><td>${s}</td><td class="num">${clp(v)}</td><td class="num">UF ${fmt(v/uf,1)}</td><td class="num">${fmt(v/subT*100,1)}%</td></tr>`).join("");
-  let qtyRows="";
+  let qtyRows=""; NOTA_KEYS=[];
   Object.entries(grupos).forEach(([sis,rows],gi)=>{
     const sub=rows.reduce((t,r)=>t+puEff(r)*r.qty,0);
     qtyRows+=`<tr style="cursor:pointer" onclick="toggleSis(${gi})" title="Clic para contraer/extender">
@@ -3617,8 +3649,8 @@ function renderInforme(){
       <td class="num" style="background:#dcebf7;color:var(--mut);font-size:12px">${rows.length} part.</td>
       <td style="background:#dcebf7"></td>
       <td class="num" style="background:#dcebf7;font-weight:700;color:var(--navy)">UF ${fmt(sub/uf,1)}<br><span style="font-size:11px;font-weight:600;color:var(--mut)">${clpS(sub)}</span></td></tr>`;
-    rows.forEach(r=>{const pu=puEff(r), tt=pu*r.qty;
-      qtyRows+=`<tr class="sisrow-${gi}"${r.extra&&r.tipo==="desc"?' style="color:var(--danger)"':""}><td></td><td>${apxEsc(r.key)}</td><td>${r.unit}</td><td class="num">${fmt(r.qty)}</td>
+    rows.forEach(r=>{const pu=puEff(r), tt=pu*r.qty, ni=NOTA_KEYS.push(notaK(r))-1, nt=notaDe(r);
+      qtyRows+=`<tr id="nrow-${ni}" class="sisrow-${gi}"${r.extra&&r.tipo==="desc"?' style="color:var(--danger)"':""}><td></td><td>${apxEsc(r.key)}<button id="nbtn-${ni}" class="nota-btn no-print${nt?" on":""}" onclick="notaEditar(${ni})" title="Agregar o editar una nota para esta partida">${nt?"✎ nota":"+ nota"}</button><div id="ntxt-${ni}" class="nota-txt"${nt?"":' style="display:none"'}>${nt?"📝 "+notaHTML(nt):""}</div></td><td>${r.unit}</td><td class="num">${fmt(r.qty)}</td>
       <td class="num">UF ${fmt(pu/uf,3)}<br><span style="font-size:10.5px;color:var(--mut)">${clpS(pu)}</span></td>
       <td class="num">UF ${fmt(tt/uf,1)}<br><span style="font-size:10.5px;color:var(--mut)">${clpS(tt)}</span></td></tr>`;});
   });
@@ -3661,7 +3693,7 @@ function renderInforme(){
     <div class="chart-box"><h3>Partidas de mayor incidencia (CLP)</h3><canvas id="c2"></canvas></div>
   </div></div>
   <h2 style="margin-top:22px" id="h-partidas"><span class="secn">3.</span> Cubicación y Presupuesto por Partida
-    <span class="no-print" style="font-size:11.5px;font-weight:400;color:var(--mut);margin-left:10px">(clic en cada sistema para contraer/extender${nSinPU?` · ${nSinPU} partida${nSinPU===1?"":"s"} con P.U. 0 en el APU no se muestra${nSinPU===1?"":"n"}`:""}${nAdj?` · ${nAdj} cantidad${nAdj===1?"":"es"} ajustada${nAdj===1?"":"s"} en el APU`:""})</span></h2>
+    <span class="no-print" style="font-size:11.5px;font-weight:400;color:var(--mut);margin-left:10px">(clic en cada sistema para contraer/extender · «+ nota» agrega un comentario a la partida${nSinPU?` · ${nSinPU} partida${nSinPU===1?"":"s"} con P.U. 0 en el APU no se muestra${nSinPU===1?"":"n"}`:""}${nAdj?` · ${nAdj} cantidad${nAdj===1?"":"es"} ajustada${nAdj===1?"":"s"} en el APU`:""})</span></h2>
   <div id="partidas-wrap"><table><tr><th>Sistema</th><th>Partida</th><th>Un</th><th class="num">Cantidad</th><th class="num">P.U. (UF · CLP)</th><th class="num">Total (UF · CLP)</th></tr>${qtyRows}</table></div>
   <h2 style="margin-top:22px" id="h-obs"><span class="secn">4.</span> Observaciones</h2>
   <p style="font-size:13px;line-height:1.7;color:var(--txt)">
@@ -4129,7 +4161,13 @@ async function descargarPDF(){
       fila([sis+(col?"  (detalle contraído)":""),"","","","","UF "+fmt(sub/uf,1),clpS(sub)],cw2,{bold:1,fill:AZULF,color:NAVY,size:8});
       if(col)return;
       rows.forEach((r,i)=>{const pu=puEff(r),tt=pu*r.qty;
-        fila(["   "+r.key,r.unit,fmt(r.qty),fmt(pu/uf,3),clpS(pu),fmt(tt/uf,1),clpS(tt)],cw2,{fill:i%2?GRISF:null,size:7.8,color:r.extra&&r.tipo==="desc"?[224,82,82]:null});});
+        fila(["   "+r.key,r.unit,fmt(r.qty),fmt(pu/uf,3),clpS(pu),fmt(tt/uf,1),clpS(tt)],cw2,{fill:i%2?GRISF:null,size:7.8,color:r.extra&&r.tipo==="desc"?[224,82,82]:null});
+        const nt=notaDe(r);
+        if(nt){ pdf.setFont("helvetica","italic");pdf.setFontSize(7.2);
+          const ls=pdf.splitTextToSize(t("Nota: "+nt.replace(/\s*\n\s*/g," · ")),W-16);
+          ls.forEach((l,li)=>{need(3.7); pdf.setFillColor(...ACC);pdf.rect(M+4,y+(li?0:0.5),0.7,3.7-(li?0:0.5),"F");
+            pdf.setFont("helvetica","italic");pdf.setFontSize(7.2);pdf.setTextColor(...MUT);pdf.text(l,M+6.5,y+2.8);y+=3.7;});
+          y+=0.9; pdf.setDrawColor(...LINE);pdf.setLineWidth(0.15);pdf.line(M,y,PW-M,y);}});
     });
     y+=8;
     /* ── 3. Observaciones y firmas ── */
