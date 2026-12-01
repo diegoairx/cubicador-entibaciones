@@ -374,7 +374,8 @@ let S={
  perfCustom:[],
  wpq:{m2:1500,prof:6.5,mes:8,mej:"NO",rec:30,mg:20,par:2,eval:0},
  apu:{},  // overrides {key:{mat,mo,eq}}
- qtyAdj:{} // cantidades fijadas en el APU {"sistema||partida":{q,base}}
+ qtyAdj:{}, // cantidades fijadas en el APU {"sistema||partida":{q,base}}
+ apuExtra:[] // ítems adicionales y descuentos del APU [{tipo:"desc"|"cargo",nom,un,q,pu(CLP)}]
 };
 
 /* ═════════ CÁLCULOS (fórmulas idénticas a planilla MBA Siete Lagunas) ═════════ */
@@ -1341,7 +1342,7 @@ function goSub(s){curS=s;
 /* ════════ VERSIÓN Y ESTADO DE SINCRONIZACIÓN ════════
    El chip del encabezado indica la versión publicada de la app y si el proyecto
    abierto está guardado en la base de datos, tiene cambios pendientes o no hay conexión. */
-const APP_VER="1.75";
+const APP_VER="1.76";
 const SYNC={db:null,savedHash:null,savedAt:null,busy:false,err:""};
 const PROJ_IDS=["p_num","p_nom","p_ubi","p_cli","p_ing","p_rev","p_revn","p_fec","p_tipo","p_est","p_uf","p_gg","p_ut","p_iva"];
 function estadoHash(){                       // huella del proyecto en pantalla
@@ -1384,9 +1385,9 @@ function clearMod(m){
   else if(m==="msa")S.msa=[];
   else if(m==="pil")S.pil=[];
   else if(m==="mpa")S.mpa=[];
-  else if(m==="apu"){S.apu={};S.qtyAdj={};renderAPU();return;}
+  else if(m==="apu"){S.apu={};S.qtyAdj={};S.apuExtra=[];renderAPU();return;}
   else if(m==="todo"){
-    S.mba=[];S.mbv=[];S.sn=[];S.apu={};S.qtyAdj={};
+    S.mba=[];S.mbv=[];S.sn=[];S.apu={};S.qtyAdj={};S.apuExtra=[];
     S.mp={per:[],placas:[],viga:{L:0,b:0,h:0,cuant:90}};
     S.mt={areas:[],mej:{A:0,h:0},mejC:[],geo:[]};
     S.fab={num:1,dias:5,rows:[]};
@@ -3360,6 +3361,33 @@ function setQty(sis,key,txt,calc){ S.qtyAdj=S.qtyAdj||{}; const id=sis+"||"+key,
   renderAPU(); if(typeof pintarSync==="function")pintarSync();}
 function qtyReset(sis,key){ if(S.qtyAdj)delete S.qtyAdj[sis+"||"+key]; renderAPU(); if(typeof pintarSync==="function")pintarSync();}
 function qtyResetAll(){ if(!confirm("¿Volver a las cantidades calculadas en todas las partidas?"))return; S.qtyAdj={}; renderAPU(); if(typeof pintarSync==="function")pintarSync();}
+/* ════════ ÍTEMS ADICIONALES Y DESCUENTOS (APU) ════════
+   Ítems libres agregados por el usuario.
+   · Descuento al cliente (ej. recompra de perfiles): se resta del neto, antes de IVA, sin GG ni utilidad.
+   · Ítem adicional: el P.U. ingresado es precio final (incluye GG y utilidad) y se suma al neto;
+     su costo directo se estima como P.U. ÷ (1+GG)·(1+Utilidad).
+   Se reflejan en APU, Informe Ejecutivo (pantalla y PDF), CSV y totales de la base de datos. */
+const APX_GRP={desc:"Descuentos al cliente",cargo:"Ítems adicionales"};
+const clpS=v=>(v<0?"-":"")+clp(Math.abs(v));
+const apxEsc=t=>String(t==null?"":t).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
+function apuExtras(){ const gg=+val("p_gg")/100, ut=+val("p_ut")/100, f=(1+gg)*(1+ut);
+  return (S.apuExtra||[]).map((x,i)=>{const tipo=x.tipo==="cargo"?"cargo":"desc", sg=tipo==="desc"?-1:1, pu=Math.abs(+x.pu||0), q=Math.max(0,+x.q||0);
+    return {extra:1,i,tipo,sis:APX_GRP[tipo],key:String(x.nom||"").trim()||(tipo==="desc"?"Descuento al cliente":"Ítem adicional"),
+      unit:String(x.un||"").trim()||"gl",qty:q,pu:sg*pu,tot:sg*pu*q,cd:tipo==="cargo"&&f>0?pu*q/f:0};});}
+function apxNum(t){const v=qtyParse(t,0); return (v===null||!isFinite(v))?0:Math.abs(v);}
+function apxPerfKg(){ let kg=0;   // kg de perfiles W en la cubicación (ml × kg/m de la designación)
+  resumen().forEach(r=>{const m=/^(Perfil|Extensiones)\s+W\d+x([\d.]+)/i.exec(r.key); if(m&&r.unit==="ml")kg+=r.qty*(+m[2]);}); return Math.round(kg);}
+function apxCambio(){renderAPU(); if(typeof pintarSync==="function")pintarSync();}
+function apxAdd(tipo,nom,un,q){S.apuExtra=S.apuExtra||[]; S.apuExtra.push({tipo:tipo==="cargo"?"cargo":"desc",nom:nom||"",un:un||"gl",q:q==null?1:q,pu:0}); apxCambio();}
+function apxRecompra(){const kg=apxPerfKg(); apxAdd("desc","Recompra de perfiles a cliente",kg>0?"kg":"gl",kg>0?kg:1);}
+function apxSet(i,f,v){const x=(S.apuExtra||[])[i]; if(!x)return; const uf=+val("p_uf")||39500;
+  if(f==="tipo")x.tipo=v==="cargo"?"cargo":"desc";
+  else if(f==="nom"||f==="un")x[f]=String(v||"").trim();
+  else if(f==="q")x.q=rnd(apxNum(v),3);
+  else if(f==="puUF")x.pu=Math.round(apxNum(v)*uf);
+  else if(f==="puCLP")x.pu=Math.round(apxNum(v));
+  apxCambio();}
+function apxDel(i){const x=(S.apuExtra||[])[i]; if(!x)return; if(!confirm(`¿Eliminar "${x.nom||"ítem"}"?`))return; S.apuExtra.splice(i,1); apxCambio();}
 let apuCol=new Set();
 function toggleApu(i){apuCol.has(i)?apuCol.delete(i):apuCol.add(i);renderAPU();}
 function renderAPU(){
@@ -3399,16 +3427,34 @@ function renderAPU(){
         <td class="num"><b>UF ${fmt(tot/uf,1)}</b><br><span style="font-size:11px;color:var(--mut)">${clp(tot)}</span></td></tr>`;
     });
   });
-  const cdT=cd, neto=Object.values(bySis).reduce((a,b)=>a+b,0), margenT=neto-cdT, ivaT=neto*iva/100, tot=neto+ivaT;
+  const X=apuExtras(), cargoT=X.filter(x=>x.tipo==="cargo").reduce((a,x)=>a+x.tot,0), descT=X.filter(x=>x.tipo==="desc").reduce((a,x)=>a+x.tot,0), cargoCD=X.reduce((a,x)=>a+x.cd,0);
+  const cdT=cd+cargoCD, subT=Object.values(bySis).reduce((a,b)=>a+b,0)+cargoT, neto=subT+descT, margenT=subT-cdT, ivaT=neto*iva/100, tot=neto+ivaT;
+  const apxRows=X.map(x=>{const des=x.tipo==="desc", col=des?"var(--danger)":"var(--navy)";
+    return `<tr><td><select onchange="apxSet(${x.i},'tipo',this.value)" style="width:auto;padding:5px 6px;font-size:12.5px;color:${col};font-weight:600"><option value="desc"${des?" selected":""}>Descuento al cliente</option><option value="cargo"${des?"":" selected"}>Ítem adicional</option></select></td>
+      <td><input type="text" value="${apxEsc(x.key)}" onchange="apxSet(${x.i},'nom',this.value)" style="min-width:230px;text-align:left"></td>
+      <td><input type="text" value="${apxEsc(x.unit)}" onchange="apxSet(${x.i},'un',this.value)" style="width:62px;text-align:left"></td>
+      <td class="num"><input class="cell" type="text" inputmode="decimal" value="${qtyTxt(x.qty)}" onchange="apxSet(${x.i},'q',this.value)" style="width:92px;text-align:right" title="Cantidad (ej. 1.250 o 1250,5)"></td>
+      <td class="num" style="background:#fdf6ec"><input class="cell" type="text" inputmode="decimal" value="${String(rnd(Math.abs(x.pu)/uf,4)).replace(".",",")}" onchange="apxSet(${x.i},'puUF',this.value)" style="width:90px;text-align:right;font-weight:700" title="P.U. en UF${des?" (se descuenta)":""}">
+        <br><input class="cell" type="text" inputmode="numeric" value="${Math.round(Math.abs(x.pu))}" onchange="apxSet(${x.i},'puCLP',this.value)" style="width:90px;text-align:right;font-size:10px;color:var(--mut);padding:1px 4px" title="P.U. en CLP${des?" (se descuenta)":""}"></td>
+      <td class="num" style="color:${col}"><b>UF ${fmt(x.tot/uf,1)}</b><br><span style="font-size:11px">${clpS(x.tot)}</span></td>
+      <td class="no-print"><button onclick="apxDel(${x.i})" title="Eliminar ítem" style="border:none;background:none;color:var(--danger);cursor:pointer;font-size:15px">✕</button></td></tr>`;}).join("");
   const h=`<div class="card"><h2>Análisis de Precios Unitarios</h2>
   <p class="note no-print">Edita Materiales / Mano de Obra / Equipos por unidad en <b>UF</b> (el equivalente en CLP se muestra bajo cada valor). También puedes fijar directamente el <b>P. Unitario</b> —en UF o en CLP—: la app calcula el costo directo que corresponde a ese precio y reparte Materiales / M. Obra / Equipos <b>manteniendo su proporción actual</b> (si la partida no tiene precio base usa 40 % / 35 % / 25 %). Las partidas con precio ajustado a mano quedan marcadas con ✎. PU = Costo directo × (1+GG%) × (1+Utilidad%). GG, Utilidad, IVA y valor UF se configuran en Proyecto. Clic en el encabezado de cada sistema para contraer/extender sus partidas (el subtotal queda siempre visible).</p>
   <p class="note no-print" style="margin-top:6px">✎ <b>Cantidades:</b> la columna <b>Cant.</b> es editable. Escribe la cantidad que quieras presupuestar (ej. <b>120,5</b>) o un porcentaje sobre la cantidad calculada (ej. <b>+10%</b> o <b>-5%</b>). La cantidad queda fijada aunque cambie la cubicación (se avisa con ⚠) y se usa en el APU, Informe Ejecutivo, PDF, CSV y base de datos; el Cuadro Resumen mantiene la cubicación calculada. Déjala vacía o usa ↺ para volver a la calculada.${nAdj?` <b style="color:var(--accent)">${nAdj} cantidad${nAdj===1?"":"es"} ajustada${nAdj===1?"":"s"}</b>`:""}${nCambio?` · <b style="color:var(--danger)">⚠ ${nCambio} con cubicación modificada</b>`:""}</p>
   <div style="overflow-x:auto"><table>
   <tr><th>Sistema</th><th>Partida</th><th>Un</th><th class="num">Cant.</th><th class="num">Materiales (UF)</th><th class="num">M. Obra (UF)</th><th class="num">Equipos (UF)</th><th class="num">C. Directo (UF · CLP)</th><th class="num">P. Unitario (UF · CLP)</th><th class="num">Total (UF · CLP)</th></tr>
   ${rows}</table></div>
+  <h3 style="margin:22px 0 8px;color:var(--navy);font-size:15px">Ítems adicionales y descuentos</h3>
+  ${X.length?`<div style="overflow-x:auto"><table><tr><th>Tipo</th><th>Descripción</th><th>Un</th><th class="num">Cant.</th><th class="num">P.U. (UF · CLP)</th><th class="num">Total (UF · CLP)</th><th class="no-print"></th></tr>${apxRows}</table></div>`:""}
+  <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+    <button class="btn ghost sm" onclick="apxRecompra()" title="Agrega un descuento con la cantidad estimada de kg de perfiles de la cubicación (editable)">+ Recompra de perfiles a cliente (descuento)</button>
+    <button class="btn ghost sm" onclick="apxAdd('desc')">+ Otro descuento</button>
+    <button class="btn ghost sm" onclick="apxAdd('cargo')">+ Ítem adicional</button></div>
+  <p class="note no-print"><b>Descuento al cliente</b> (ej. recompra de perfiles): ingresa cantidad y P.U. (en UF o CLP); el total se <b>resta del neto antes de IVA</b>, sin gastos generales ni utilidad. <b>Ítem adicional</b>: el P.U. es precio final (ya incluye GG y utilidad) y se suma al neto. Ambos aparecen en el Informe Ejecutivo, PDF y CSV; los ítems con total 0 no se muestran en el informe.</p>
   <div class="tots">
     <div class="t"><small>Costo directo</small><b>${clp(cdT)}</b></div>
     <div class="t"><small>GG ${gg}% + Utilidad ${ut}%${(+S.mbaAdj||1)!==1?" + ajuste MBA":""}</small><b>${clp(margenT)}</b></div>
+    ${descT<0?`<div class="t" style="background:linear-gradient(135deg,#7a1f1f,var(--danger))"><small>Descuentos al cliente</small><b>${clpS(descT)}</b></div>`:""}
     <div class="t alt"><small>Neto</small><b>${clp(neto)}</b></div>
     <div class="t alt"><small>IVA ${iva}%</small><b>${clp(ivaT)}</b></div>
     <div class="t" style="background:linear-gradient(135deg,#0b3a1e,var(--ok))"><small>TOTAL CLP</small><b>${clp(tot)}</b></div>
@@ -3523,7 +3569,7 @@ function infoData(){
   let extraAnc=0;
   R.filter(r=>OCULTAS.includes(r.key)).forEach(r=>{extraAnc+=puOf(r.key).pu*r.qty;});
   R=R.filter(r=>!OCULTAS.includes(r.key));
-  const puEff=r=>{let pu=puOf(r.key).pu;
+  const puEff=r=>{if(r.extra)return r.pu; let pu=puOf(r.key).pu;
     if(r.key==="Anclajes postensados inyectados"&&r.qty>0)pu+=extraAnc/r.qty;
     return pu*adjSis(r.sis);};
   // Solo partidas con precio: las que tienen P.U. 0 en el APU no se muestran en el informe
@@ -3533,6 +3579,10 @@ function infoData(){
   const gg=+val("p_gg"),ut=+val("p_ut"),iva=+val("p_iva");
   let bySis={},tot=0;
   R.forEach(r=>{const t=puEff(r)*r.qty;bySis[r.sis]=(bySis[r.sis]||0)+t;tot+=t;});
+  // ítems adicionales (suman) y descuentos al cliente (restan del neto, antes de IVA)
+  const X=apuExtras().filter(x=>x.qty>0&&x.pu!==0).sort((a,b)=>(a.tipo==="desc")-(b.tipo==="desc"));
+  X.filter(x=>x.tipo==="cargo").forEach(x=>{bySis[x.sis]=(bySis[x.sis]||0)+x.tot;tot+=x.tot;});
+  const subT=tot, descT=X.filter(x=>x.tipo==="desc").reduce((a,x)=>a+x.tot,0); tot+=descT;
   const m2mba=S.mba.reduce((t,s)=>t+calcMBA(s).area,0);
   const costoMBA=bySis["Muro Berlinés Anclado"]||0;
   const adjM=+S.mbaAdj||1;
@@ -3541,14 +3591,15 @@ function infoData(){
   const hoy=val("p_fec")||new Date().toISOString().slice(0,10);
   const grupos={};
   R.forEach(r=>{(grupos[r.sis]=grupos[r.sis]||[]).push(r);});
+  X.forEach(x=>{(grupos[x.sis]=grupos[x.sis]||[]).push(x);});
   const nAdj=R.filter(r=>r.qAdj).length;
-  return{R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU,nAdj};
+  return{R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU,nAdj,subT,descT};
 }
 function renderInforme(){
   const D=infoData();
-  const {R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU,nAdj}=D;
+  const {R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU,nAdj,subT,descT}=D;
   const sisRows=Object.entries(bySis).map(([s,v])=>
-    `<tr><td>${s}</td><td class="num">${clp(v)}</td><td class="num">UF ${fmt(v/uf,1)}</td><td class="num">${fmt(v/tot*100,1)}%</td></tr>`).join("");
+    `<tr><td>${s}</td><td class="num">${clp(v)}</td><td class="num">UF ${fmt(v/uf,1)}</td><td class="num">${fmt(v/subT*100,1)}%</td></tr>`).join("");
   let qtyRows="";
   Object.entries(grupos).forEach(([sis,rows],gi)=>{
     const sub=rows.reduce((t,r)=>t+puEff(r)*r.qty,0);
@@ -3556,11 +3607,11 @@ function renderInforme(){
       <td colspan="3" style="background:#dcebf7;font-weight:700;color:var(--navy)"><span id="sis-arrow-${gi}">▾</span> ${sis}</td>
       <td class="num" style="background:#dcebf7;color:var(--mut);font-size:12px">${rows.length} part.</td>
       <td style="background:#dcebf7"></td>
-      <td class="num" style="background:#dcebf7;font-weight:700;color:var(--navy)">UF ${fmt(sub/uf,1)}<br><span style="font-size:11px;font-weight:600;color:var(--mut)">${clp(sub)}</span></td></tr>`;
+      <td class="num" style="background:#dcebf7;font-weight:700;color:var(--navy)">UF ${fmt(sub/uf,1)}<br><span style="font-size:11px;font-weight:600;color:var(--mut)">${clpS(sub)}</span></td></tr>`;
     rows.forEach(r=>{const pu=puEff(r), tt=pu*r.qty;
-      qtyRows+=`<tr class="sisrow-${gi}"><td></td><td>${r.key}</td><td>${r.unit}</td><td class="num">${fmt(r.qty)}</td>
-      <td class="num">UF ${fmt(pu/uf,3)}<br><span style="font-size:10.5px;color:var(--mut)">${clp(pu)}</span></td>
-      <td class="num">UF ${fmt(tt/uf,1)}<br><span style="font-size:10.5px;color:var(--mut)">${clp(tt)}</span></td></tr>`;});
+      qtyRows+=`<tr class="sisrow-${gi}"${r.extra&&r.tipo==="desc"?' style="color:var(--danger)"':""}><td></td><td>${apxEsc(r.key)}</td><td>${r.unit}</td><td class="num">${fmt(r.qty)}</td>
+      <td class="num">UF ${fmt(pu/uf,3)}<br><span style="font-size:10.5px;color:var(--mut)">${clpS(pu)}</span></td>
+      <td class="num">UF ${fmt(tt/uf,1)}<br><span style="font-size:10.5px;color:var(--mut)">${clpS(tt)}</span></td></tr>`;});
   });
   document.getElementById("rep-body").innerHTML=`
   <div class="rep-head">
@@ -3578,6 +3629,7 @@ function renderInforme(){
   </div>
   <h2>1. Resumen Económico</h2>
   <div class="tots">
+    ${descT<0?`<div class="t" style="background:linear-gradient(135deg,#7a1f1f,var(--danger))"><small>Descuentos al cliente (incluidos)</small><b>${clpS(descT)}</b></div>`:""}
     <div class="t"><small>Presupuesto Neto</small><b>${clp(tot)}</b></div>
     <div class="t alt"><small>IVA ${iva}%</small><b>${clp(ivaT)}</b></div>
     <div class="t" style="background:linear-gradient(135deg,#0b3a1e,var(--ok))"><small>Total con IVA</small><b>${clp(totIva)}</b></div>
@@ -3590,7 +3642,9 @@ function renderInforme(){
       </span></div>`:""}
   </div>
   <table><tr><th>Sistema de entibación</th><th class="num">Neto CLP</th><th class="num">Neto UF</th><th class="num">Incidencia</th></tr>${sisRows}
-  <tr class="res"><td>TOTAL NETO</td><td class="num">${clp(tot)}</td><td class="num">UF ${fmt(tot/uf,1)}</td><td class="num">100%</td></tr></table>
+  ${descT<0?`<tr><td><b>Subtotal</b></td><td class="num"><b>${clp(subT)}</b></td><td class="num"><b>UF ${fmt(subT/uf,1)}</b></td><td class="num">100%</td></tr>
+  <tr style="color:var(--danger)"><td>Descuentos al cliente</td><td class="num">${clpS(descT)}</td><td class="num">UF ${fmt(descT/uf,1)}</td><td class="num">${fmt(descT/subT*100,1)}%</td></tr>`:""}
+  <tr class="res"><td>TOTAL NETO</td><td class="num">${clp(tot)}</td><td class="num">UF ${fmt(tot/uf,1)}</td><td class="num">${descT<0?fmt(tot/subT*100,1)+"%":"100%"}</td></tr></table>
   <div id="sec-graficos">
   <h2 style="margin-top:22px">2. Análisis Gráfico <span class="no-print" style="font-size:11px;font-weight:400;color:var(--mut)">(no se incluye en el PDF)</span></h2>
   <div class="charts">
@@ -3666,6 +3720,7 @@ function nubeMsg(t,err){const e=document.getElementById("nube-status");
 function totalesActuales(){
   const R=presup();let tot=0;
   R.forEach(r=>tot+=puOf(r.key).pu*adjSis(r.sis)*r.qty);
+  apuExtras().forEach(x=>tot+=x.tot);   // ítems adicionales y descuentos al cliente
   const uf=+val("p_uf")||39500;
   return{neto:Math.round(tot),uf:rnd(tot/uf,1)};
 }
@@ -3676,7 +3731,7 @@ async function nubeGuardar(){
     const proj={};["p_num","p_nom","p_ubi","p_cli","p_ing","p_rev","p_revn","p_fec","p_tipo","p_est","p_uf","p_gg","p_ut","p_iva"].forEach(id=>proj[id]=val(id));
     const body={proyecto_num:val("p_num"),nombre:val("p_nom"),cliente:val("p_cli"),
       ubicacion:val("p_ubi"),ingeniero:val("p_ing"),revision:val("p_revn"),estado:val("p_est"),
-      total_neto_clp:t.neto,total_uf:t.uf,datos:{S,proj,resumen_partidas:(function(){try{return presup().map(function(r){return r.qAdj?{sis:r.sis,key:r.key,unit:r.unit,qty:r.qty,qty_calc:r.qtyCalc}:{sis:r.sis,key:r.key,unit:r.unit,qty:r.qty};});}catch(e){return [];}})()}};
+      total_neto_clp:t.neto,total_uf:t.uf,datos:{S,proj,resumen_partidas:(function(){try{return presup().map(function(r){return r.qAdj?{sis:r.sis,key:r.key,unit:r.unit,qty:r.qty,qty_calc:r.qtyCalc}:{sis:r.sis,key:r.key,unit:r.unit,qty:r.qty};}).concat(apuExtras().map(function(x){return {sis:x.sis,key:x.key,unit:x.unit,qty:x.qty,pu:x.pu,extra:1};}));}catch(e){return [];}})()}};
     let r;
     if(S.cloudId){
       r=await fetch(`${SUPA_URL}/rest/v1/cubicador_proyectos?id=eq.${S.cloudId}`,
@@ -3914,12 +3969,17 @@ function csvActual(){
   let tot=0,cd=0;
   R.forEach(r=>{const p=puOf(r.key), puA=p.pu*adjSis(r.sis);tot+=puA*r.qty;cd+=p.cd*r.qty;
     filas.push([r.sis,r.key,r.unit,r.qty,p.mat,p.mo,p.eq,p.cd,Math.round(puA),Math.round(puA*r.qty),r.qAdj?r.qtyCalc:r.qty]);});
+  let descT=0;
+  apuExtras().filter(x=>x.qty>0&&x.pu!==0).forEach(x=>{ if(x.tipo==="desc")descT+=x.tot; else {tot+=x.tot;cd+=x.cd;}
+    filas.push([x.sis,x.key,x.unit,x.qty,"","","",x.tipo==="cargo"&&x.qty>0?Math.round(x.cd/x.qty):"",Math.round(x.pu),Math.round(x.tot),""]);});
+  const neto=tot+descT;
   filas.push([],["","","","","","","","Costo Directo",Math.round(cd)],
-   ["","","","","","","","GG "+gg+"% + Util "+ut+"%",Math.round(tot-cd)],
-   ["","","","","","","","NETO",Math.round(tot)],
-   ["","","","","","","","IVA "+iva+"%",Math.round(tot*iva/100)],
-   ["","","","","","","","TOTAL CLP",Math.round(tot*(1+iva/100))],
-   ["","","","","","","","TOTAL UF (UF="+uf+")",rnd(tot/uf,1)]);
+   ["","","","","","","","GG "+gg+"% + Util "+ut+"%",Math.round(tot-cd)]);
+  if(descT<0)filas.push(["","","","","","","","Descuentos al cliente",Math.round(descT)]);
+  filas.push(["","","","","","","","NETO",Math.round(neto)],
+   ["","","","","","","","IVA "+iva+"%",Math.round(neto*iva/100)],
+   ["","","","","","","","TOTAL CLP",Math.round(neto*(1+iva/100))],
+   ["","","","","","","","TOTAL UF (UF="+uf+")",rnd(neto/uf,1)]);
   dlCSV("Cubicacion_"+val("p_num").replace(/\s/g,"_")+".csv",filas);
 }
 
@@ -3949,7 +4009,7 @@ async function descargarPDF(){
     const JsPDF=getJsPDF();
     if(!JsPDF)throw new Error("No se pudo cargar la librería de PDF. Verifica tu conexión y recarga la página (F5).");
     const D=infoData();
-    const {uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,hoy,grupos,puEff}=D;
+    const {uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,hoy,grupos,puEff,subT,descT}=D;
     if(!tot)throw new Error("No hay partidas cubicadas para incluir en el informe.");
     const pdf=new JsPDF({unit:"mm",format:"a4",orientation:"portrait",compress:true});
     const PW=pdf.internal.pageSize.getWidth(), PH=pdf.internal.pageSize.getHeight();
@@ -4008,6 +4068,7 @@ async function descargarPDF(){
     secTitle("1.","Resumen Económico");
     const kpis=[["Presupuesto Neto",clp(tot),NAVY],["IVA "+iva+"%",clp(ivaT),[93,115,133]],
                 ["Total con IVA",clp(totIva),OK],["Total Neto UF","UF "+fmt(tot/uf,1),ACC]];
+    if(descT<0)kpis.unshift(["Descuentos al cliente",clpS(descT),[224,82,82]]);
     if(m2mba>0)kpis.push(["Entibación MBA — neto/m²","UF "+fmt(costoMBA/m2mba/uf,2)+"/m²",[29,111,184]]);
     const kw=(W-(kpis.length-1)*3)/kpis.length;
     need(20);
@@ -4042,8 +4103,10 @@ async function descargarPDF(){
     };
     fila(["Sistema de entibación","Neto CLP","Neto UF","Incidencia"],cw1,{bold:1,fill:NAVY,color:[255,255,255],size:7.8});
     Object.entries(bySis).forEach(([s,v],i)=>
-      fila([s,clp(v),"UF "+fmt(v/uf,1),fmt(v/tot*100,1)+"%"],cw1,{fill:i%2?GRISF:null}));
-    fila(["TOTAL NETO",clp(tot),"UF "+fmt(tot/uf,1),"100%"],cw1,{bold:1,fill:AZULF,color:NAVY});
+      fila([s,clp(v),"UF "+fmt(v/uf,1),fmt(v/subT*100,1)+"%"],cw1,{fill:i%2?GRISF:null}));
+    if(descT<0){fila(["Subtotal",clp(subT),"UF "+fmt(subT/uf,1),"100%"],cw1,{bold:1});
+      fila(["Descuentos al cliente",clpS(descT),"UF "+fmt(descT/uf,1),fmt(descT/subT*100,1)+"%"],cw1,{color:[224,82,82]});}
+    fila(["TOTAL NETO",clp(tot),"UF "+fmt(tot/uf,1),descT<0?fmt(tot/subT*100,1)+"%":"100%"],cw1,{bold:1,fill:AZULF,color:NAVY});
     y+=8;
     /* ── 2. Cubicación y presupuesto por partida ── */
     secTitle("2.","Cubicación y Presupuesto por Partida");
@@ -4054,10 +4117,10 @@ async function descargarPDF(){
       const col=(document.querySelectorAll(".sisrow-"+gi)[0]||{}).style?.display==="none"; // respeta lo contraído en pantalla
       const sub=rows.reduce((a,r)=>a+puEff(r)*r.qty,0);
       if(y+11>PH-14){nueva();encab();}
-      fila([sis+(col?"  (detalle contraído)":""),"","","","","UF "+fmt(sub/uf,1),clp(sub)],cw2,{bold:1,fill:AZULF,color:NAVY,size:8});
+      fila([sis+(col?"  (detalle contraído)":""),"","","","","UF "+fmt(sub/uf,1),clpS(sub)],cw2,{bold:1,fill:AZULF,color:NAVY,size:8});
       if(col)return;
       rows.forEach((r,i)=>{const pu=puEff(r),tt=pu*r.qty;
-        fila(["   "+r.key,r.unit,fmt(r.qty),fmt(pu/uf,3),clp(pu),fmt(tt/uf,1),clp(tt)],cw2,{fill:i%2?GRISF:null,size:7.8});});
+        fila(["   "+r.key,r.unit,fmt(r.qty),fmt(pu/uf,3),clpS(pu),fmt(tt/uf,1),clpS(tt)],cw2,{fill:i%2?GRISF:null,size:7.8,color:r.extra&&r.tipo==="desc"?[224,82,82]:null});});
     });
     y+=8;
     /* ── 3. Observaciones y firmas ── */
