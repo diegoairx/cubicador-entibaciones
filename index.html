@@ -373,7 +373,8 @@ let S={
  mpa:[],
  perfCustom:[],
  wpq:{m2:1500,prof:6.5,mes:8,mej:"NO",rec:30,mg:20,par:2,eval:0},
- apu:{}  // overrides {key:{mat,mo,eq}}
+ apu:{},  // overrides {key:{mat,mo,eq}}
+ qtyAdj:{} // cantidades fijadas en el APU {"sistema||partida":{q,base}}
 };
 
 /* ═════════ CÁLCULOS (fórmulas idénticas a planilla MBA Siete Lagunas) ═════════ */
@@ -1340,7 +1341,7 @@ function goSub(s){curS=s;
 /* ════════ VERSIÓN Y ESTADO DE SINCRONIZACIÓN ════════
    El chip del encabezado indica la versión publicada de la app y si el proyecto
    abierto está guardado en la base de datos, tiene cambios pendientes o no hay conexión. */
-const APP_VER="1.74";
+const APP_VER="1.75";
 const SYNC={db:null,savedHash:null,savedAt:null,busy:false,err:""};
 const PROJ_IDS=["p_num","p_nom","p_ubi","p_cli","p_ing","p_rev","p_revn","p_fec","p_tipo","p_est","p_uf","p_gg","p_ut","p_iva"];
 function estadoHash(){                       // huella del proyecto en pantalla
@@ -1383,9 +1384,9 @@ function clearMod(m){
   else if(m==="msa")S.msa=[];
   else if(m==="pil")S.pil=[];
   else if(m==="mpa")S.mpa=[];
-  else if(m==="apu"){S.apu={};renderAPU();return;}
+  else if(m==="apu"){S.apu={};S.qtyAdj={};renderAPU();return;}
   else if(m==="todo"){
-    S.mba=[];S.mbv=[];S.sn=[];S.apu={};
+    S.mba=[];S.mbv=[];S.sn=[];S.apu={};S.qtyAdj={};
     S.mp={per:[],placas:[],viga:{L:0,b:0,h:0,cuant:90}};
     S.mt={areas:[],mej:{A:0,h:0},mejC:[],geo:[]};
     S.fab={num:1,dias:5,rows:[]};
@@ -3336,10 +3337,34 @@ function setPU(key,v,unidad,adj){
   S.apu[key]=n;
   renderAPU();
 }
+/* ════════ CANTIDADES AJUSTADAS EN EL APU ════════
+   La cantidad de cada partida puede fijarse a criterio (valor o ±% sobre la calculada).
+   Se guarda el valor escrito y la cantidad calculada de ese momento, para avisar si luego
+   cambia la cubicación. Se usan en APU, Informe Ejecutivo, PDF, CSV y base de datos;
+   el Cuadro Resumen conserva la cubicación calculada. */
+const qtyK=r=>r.sis+"||"+r.key;
+function presup(){ const A=S.qtyAdj||{};
+  return resumen().map(r=>{const a=A[qtyK(r)]; if(!a||!isFinite(+a.q))return r;
+    return {...r,qtyCalc:r.qty,qty:+a.q,qAdj:1,qBase:+a.base,
+      qCambio:Math.abs((+a.base||0)-r.qty)>Math.max(0.005,Math.abs(r.qty)*1e-6)};});}
+function qtyTxt(v){return String(rnd(v,3)).replace(".",",");}
+function qtyParse(t,calc){ t=String(t==null?"":t).trim().replace(/\s/g,"").replace(/[−–]/g,"-"); if(!t)return null;
+  const pct=t.endsWith("%"); if(pct)t=t.slice(0,-1);
+  if(t.includes(","))t=t.replace(/\./g,"").replace(",",".");
+  const v=Number(t); if(!isFinite(v))return NaN;
+  return pct?calc*(1+v/100):v;}
+function setQty(sis,key,txt,calc){ S.qtyAdj=S.qtyAdj||{}; const id=sis+"||"+key, v=qtyParse(txt,calc);
+  if(v===null||Math.abs(v-calc)<1e-9)delete S.qtyAdj[id];
+  else if(!isFinite(v)||v<0){alert("Cantidad no válida. Escribe un número (ej. 120,5) o un porcentaje sobre la cantidad calculada (ej. +10% o -5%).");}
+  else S.qtyAdj[id]={q:rnd(v,3),base:calc};
+  renderAPU(); if(typeof pintarSync==="function")pintarSync();}
+function qtyReset(sis,key){ if(S.qtyAdj)delete S.qtyAdj[sis+"||"+key]; renderAPU(); if(typeof pintarSync==="function")pintarSync();}
+function qtyResetAll(){ if(!confirm("¿Volver a las cantidades calculadas en todas las partidas?"))return; S.qtyAdj={}; renderAPU(); if(typeof pintarSync==="function")pintarSync();}
 let apuCol=new Set();
 function toggleApu(i){apuCol.has(i)?apuCol.delete(i):apuCol.add(i);renderAPU();}
 function renderAPU(){
-  const R=resumen(); const uf=+val("p_uf")||39500;
+  const R=presup(); const uf=+val("p_uf")||39500;
+  const nAdj=R.filter(r=>r.qAdj).length, nCambio=R.filter(r=>r.qCambio).length;
   const gg=+val("p_gg"),ut=+val("p_ut"),iva=+val("p_iva");
   let cd=0, rows="", bySis={};
   const grupos={};
@@ -3357,10 +3382,13 @@ function renderAPU(){
       <td class="num" style="background:#dcebf7;font-weight:700;color:var(--navy)">UF ${fmt(sub/uf,1)}<br><span style="font-size:11px;font-weight:600;color:var(--mut)">${clp(sub)}</span></td></tr>`;
     if(!col)rs.forEach(r=>{
       const p=puOf(r.key), puA=p.pu*adj, tot=puA*r.qty;
-      const k=r.key.replace(/'/g,"\\'").replace(/"/g,"&quot;");
+      const k=r.key.replace(/'/g,"\\'").replace(/"/g,"&quot;"), ks=r.sis.replace(/'/g,"\\'").replace(/"/g,"&quot;");
+      const qc=r.qAdj?r.qtyCalc:r.qty, dq=r.qAdj&&qc>0?(r.qty/qc-1)*100:null;
       const edit=S.apu[r.key]?` <span title="Precio ajustado manualmente" style="color:var(--accent);font-weight:700">✎</span>`:"";
       rows+=`<tr><td></td><td>${r.key}${edit}</td><td>${r.unit}</td>
-        <td class="num">${fmt(r.qty)}</td>
+        <td class="num" style="white-space:nowrap${r.qAdj?";background:#fff8ef":""}"><input class="cell" type="text" inputmode="decimal" value="${qtyTxt(r.qty)}" style="width:84px;text-align:right${r.qAdj?";font-weight:700;color:var(--navy)":""}" title="Cantidad del presupuesto. Escribe un valor (ej. 120,5) o un porcentaje sobre la cantidad calculada (ej. +10% o -5%). Déjala vacía para volver a la cantidad calculada (${fmt(qc)})." onchange="setQty('${ks}','${k}',this.value,${qc})">${r.qAdj?`
+          <br><span style="font-size:10px;color:var(--accent);font-weight:700" title="Cantidad calculada por la cubicación">calc. ${fmt(qc)} · ${dq==null?"":(dq>=0?"+":"")+fmt(dq,1)+"%"}</span> <button class="no-print" onclick="qtyReset('${ks}','${k}')" title="Volver a la cantidad calculada (${fmt(qc)})" style="border:none;background:none;color:var(--blue);cursor:pointer;font-size:12px;padding:0 2px">↺</button>`:""}${r.qCambio?`
+          <br><span style="font-size:10px;color:var(--danger);font-weight:700" title="La cubicación de esta partida cambió después de fijar la cantidad: al fijarla era ${fmt(r.qBase)}, ahora es ${fmt(qc)}. Revisa si la cantidad fijada sigue siendo válida.">⚠ cubicación cambió (antes ${fmt(r.qBase)})</span>`:""}</td>
         <td class="num"><input class="cell" type="number" step="0.0001" value="${rnd(p.mat/uf,4)}" style="width:82px;text-align:right" title="Materiales en UF" onchange="setPriceUF('${k}','mat',this.value)"><br><span style="font-size:10px;color:var(--mut)">${clp(p.mat)}</span></td>
         <td class="num"><input class="cell" type="number" step="0.0001" value="${rnd(p.mo/uf,4)}" style="width:82px;text-align:right" title="Mano de obra en UF" onchange="setPriceUF('${k}','mo',this.value)"><br><span style="font-size:10px;color:var(--mut)">${clp(p.mo)}</span></td>
         <td class="num"><input class="cell" type="number" step="0.0001" value="${rnd(p.eq/uf,4)}" style="width:82px;text-align:right" title="Equipos en UF" onchange="setPriceUF('${k}','eq',this.value)"><br><span style="font-size:10px;color:var(--mut)">${clp(p.eq)}</span></td>
@@ -3374,6 +3402,7 @@ function renderAPU(){
   const cdT=cd, neto=Object.values(bySis).reduce((a,b)=>a+b,0), margenT=neto-cdT, ivaT=neto*iva/100, tot=neto+ivaT;
   const h=`<div class="card"><h2>Análisis de Precios Unitarios</h2>
   <p class="note no-print">Edita Materiales / Mano de Obra / Equipos por unidad en <b>UF</b> (el equivalente en CLP se muestra bajo cada valor). También puedes fijar directamente el <b>P. Unitario</b> —en UF o en CLP—: la app calcula el costo directo que corresponde a ese precio y reparte Materiales / M. Obra / Equipos <b>manteniendo su proporción actual</b> (si la partida no tiene precio base usa 40 % / 35 % / 25 %). Las partidas con precio ajustado a mano quedan marcadas con ✎. PU = Costo directo × (1+GG%) × (1+Utilidad%). GG, Utilidad, IVA y valor UF se configuran en Proyecto. Clic en el encabezado de cada sistema para contraer/extender sus partidas (el subtotal queda siempre visible).</p>
+  <p class="note no-print" style="margin-top:6px">✎ <b>Cantidades:</b> la columna <b>Cant.</b> es editable. Escribe la cantidad que quieras presupuestar (ej. <b>120,5</b>) o un porcentaje sobre la cantidad calculada (ej. <b>+10%</b> o <b>-5%</b>). La cantidad queda fijada aunque cambie la cubicación (se avisa con ⚠) y se usa en el APU, Informe Ejecutivo, PDF, CSV y base de datos; el Cuadro Resumen mantiene la cubicación calculada. Déjala vacía o usa ↺ para volver a la calculada.${nAdj?` <b style="color:var(--accent)">${nAdj} cantidad${nAdj===1?"":"es"} ajustada${nAdj===1?"":"s"}</b>`:""}${nCambio?` · <b style="color:var(--danger)">⚠ ${nCambio} con cubicación modificada</b>`:""}</p>
   <div style="overflow-x:auto"><table>
   <tr><th>Sistema</th><th>Partida</th><th>Un</th><th class="num">Cant.</th><th class="num">Materiales (UF)</th><th class="num">M. Obra (UF)</th><th class="num">Equipos (UF)</th><th class="num">C. Directo (UF · CLP)</th><th class="num">P. Unitario (UF · CLP)</th><th class="num">Total (UF · CLP)</th></tr>
   ${rows}</table></div>
@@ -3385,7 +3414,7 @@ function renderAPU(){
     <div class="t" style="background:linear-gradient(135deg,#0b3a1e,var(--ok))"><small>TOTAL CLP</small><b>${clp(tot)}</b></div>
     <div class="t" style="background:linear-gradient(135deg,#5a3a00,var(--accent))"><small>TOTAL UF (UF=${fmt(uf,0)})</small><b>UF ${fmt(tot/uf,1)}</b></div>
   </div>
-  <button class="btn ghost no-print" onclick="S.apu={};renderAPU()">↺ Restaurar precios referenciales</button></div>`;
+  <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" onclick="S.apu={};renderAPU()">↺ Restaurar precios referenciales</button>${nAdj?`<button class="btn ghost" onclick="qtyResetAll()">↺ Restaurar cantidades calculadas (${nAdj})</button>`:""}</div></div>`;
   document.getElementById("apu-body").innerHTML=h+wpqCard();
 }
 
@@ -3469,7 +3498,7 @@ function wpqCard(){
     <p class="note" style="margin-top:10px">Reglas: descuento máx. ejecutivo 5% (COO hasta 10%, sobre eso CEO) · mejoramiento +35% calibrable · duración > 8 meses: cláusula de reajuste UF/IPC c/4 meses · prof. > 10 m: análisis técnico previo · provisión imprevistos 5% (&lt;6 meses) u 8% · todo proyecto > 4 meses se cotiza y factura en UF. Umbrales con parámetros estándar: 204 m²/mes y 2 proyectos paralelos.</p>
   </div></div>
   ${(()=>{ // verificación cruzada: costo directo por partidas vs modelo de regresión
-    const agR=resumen().filter(r=>r.sis==="Agotamiento de Napa");
+    const agR=presup().filter(r=>r.sis==="Agotamiento de Napa");
     if(!agR.length)return "";
     let cdPart=0;agR.forEach(r=>{const p=priceOf(r.key);cdPart+=(p.mat+p.mo+p.eq)*r.qty;});
     const m2pl=(S.ag||[]).reduce((t,s)=>t+((+s.L*+s.B)||0),0);
@@ -3488,7 +3517,7 @@ function wpqCard(){
 let ch1,ch2;
 /* Datos del informe ejecutivo — compartidos por la vista en pantalla y el PDF vectorial */
 function infoData(){
-  let R=resumen().filter(r=>r.sis!=="Fabricación de Anclajes"); // excluida del informe ejecutivo
+  let R=presup().filter(r=>r.sis!=="Fabricación de Anclajes"); // excluida del informe ejecutivo (cantidades del APU)
   // Partidas componentes del anclaje: no se muestran en el informe (su costo se fusiona en "Anclajes postensados")
   const OCULTAS=["Cabezales de anclaje (4 cables)",'Cables de acero 0,6" (incl. reserva)',"Cuñas cónicas / mordazas"];
   let extraAnc=0;
@@ -3512,11 +3541,12 @@ function infoData(){
   const hoy=val("p_fec")||new Date().toISOString().slice(0,10);
   const grupos={};
   R.forEach(r=>{(grupos[r.sis]=grupos[r.sis]||[]).push(r);});
-  return{R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU};
+  const nAdj=R.filter(r=>r.qAdj).length;
+  return{R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU,nAdj};
 }
 function renderInforme(){
   const D=infoData();
-  const {R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU}=D;
+  const {R,puEff,uf,gg,ut,iva,bySis,tot,m2mba,costoMBA,adjM,ivaT,totIva,top,hoy,grupos,nSinPU,nAdj}=D;
   const sisRows=Object.entries(bySis).map(([s,v])=>
     `<tr><td>${s}</td><td class="num">${clp(v)}</td><td class="num">UF ${fmt(v/uf,1)}</td><td class="num">${fmt(v/tot*100,1)}%</td></tr>`).join("");
   let qtyRows="";
@@ -3568,7 +3598,7 @@ function renderInforme(){
     <div class="chart-box"><h3>Partidas de mayor incidencia (CLP)</h3><canvas id="c2"></canvas></div>
   </div></div>
   <h2 style="margin-top:22px" id="h-partidas"><span class="secn">3.</span> Cubicación y Presupuesto por Partida
-    <span class="no-print" style="font-size:11.5px;font-weight:400;color:var(--mut);margin-left:10px">(clic en cada sistema para contraer/extender${nSinPU?` · ${nSinPU} partida${nSinPU===1?"":"s"} con P.U. 0 en el APU no se muestra${nSinPU===1?"":"n"}`:""})</span></h2>
+    <span class="no-print" style="font-size:11.5px;font-weight:400;color:var(--mut);margin-left:10px">(clic en cada sistema para contraer/extender${nSinPU?` · ${nSinPU} partida${nSinPU===1?"":"s"} con P.U. 0 en el APU no se muestra${nSinPU===1?"":"n"}`:""}${nAdj?` · ${nAdj} cantidad${nAdj===1?"":"es"} ajustada${nAdj===1?"":"s"} en el APU`:""})</span></h2>
   <div id="partidas-wrap"><table><tr><th>Sistema</th><th>Partida</th><th>Un</th><th class="num">Cantidad</th><th class="num">P.U. (UF · CLP)</th><th class="num">Total (UF · CLP)</th></tr>${qtyRows}</table></div>
   <h2 style="margin-top:22px" id="h-obs"><span class="secn">4.</span> Observaciones</h2>
   <p style="font-size:13px;line-height:1.7;color:var(--txt)">
@@ -3634,7 +3664,7 @@ function nubeMsg(t,err){const e=document.getElementById("nube-status");
   e.style.background=err?"#fdeeee":"#eefaf2";e.textContent=t;
   setTimeout(()=>e.style.display="none",5000);}
 function totalesActuales(){
-  const R=resumen();let tot=0;
+  const R=presup();let tot=0;
   R.forEach(r=>tot+=puOf(r.key).pu*adjSis(r.sis)*r.qty);
   const uf=+val("p_uf")||39500;
   return{neto:Math.round(tot),uf:rnd(tot/uf,1)};
@@ -3646,7 +3676,7 @@ async function nubeGuardar(){
     const proj={};["p_num","p_nom","p_ubi","p_cli","p_ing","p_rev","p_revn","p_fec","p_tipo","p_est","p_uf","p_gg","p_ut","p_iva"].forEach(id=>proj[id]=val(id));
     const body={proyecto_num:val("p_num"),nombre:val("p_nom"),cliente:val("p_cli"),
       ubicacion:val("p_ubi"),ingeniero:val("p_ing"),revision:val("p_revn"),estado:val("p_est"),
-      total_neto_clp:t.neto,total_uf:t.uf,datos:{S,proj,resumen_partidas:(function(){try{return resumen().map(function(r){return {sis:r.sis,key:r.key,unit:r.unit,qty:r.qty};});}catch(e){return [];}})()}};
+      total_neto_clp:t.neto,total_uf:t.uf,datos:{S,proj,resumen_partidas:(function(){try{return presup().map(function(r){return r.qAdj?{sis:r.sis,key:r.key,unit:r.unit,qty:r.qty,qty_calc:r.qtyCalc}:{sis:r.sis,key:r.key,unit:r.unit,qty:r.qty};});}catch(e){return [];}})()}};
     let r;
     if(S.cloudId){
       r=await fetch(`${SUPA_URL}/rest/v1/cubicador_proyectos?id=eq.${S.cloudId}`,
@@ -3877,13 +3907,13 @@ async function csvSeguimiento(){
   }catch(e){nubeMsg("Error CSV: "+e.message,1);}
 }
 function csvActual(){
-  const R=resumen();const gg=+val("p_gg"),ut=+val("p_ut"),iva=+val("p_iva"),uf=+val("p_uf")||39500;
+  const R=presup();const gg=+val("p_gg"),ut=+val("p_ut"),iva=+val("p_iva"),uf=+val("p_uf")||39500;
   const filas=[["CUBICACIÓN Y PRESUPUESTO — "+val("p_num")+" "+val("p_nom")],
    ["Cliente",val("p_cli"),"","Ubicación",val("p_ubi"),"","Fecha",val("p_fec")],[],
-   ["Sistema","Partida","Unidad","Cantidad","Materiales CLP","M.Obra CLP","Equipos CLP","Costo Directo","P.Unitario CLP","Total CLP"]];
+   ["Sistema","Partida","Unidad","Cantidad","Materiales CLP","M.Obra CLP","Equipos CLP","Costo Directo","P.Unitario CLP","Total CLP","Cantidad calculada"]];
   let tot=0,cd=0;
   R.forEach(r=>{const p=puOf(r.key), puA=p.pu*adjSis(r.sis);tot+=puA*r.qty;cd+=p.cd*r.qty;
-    filas.push([r.sis,r.key,r.unit,r.qty,p.mat,p.mo,p.eq,p.cd,Math.round(puA),Math.round(puA*r.qty)]);});
+    filas.push([r.sis,r.key,r.unit,r.qty,p.mat,p.mo,p.eq,p.cd,Math.round(puA),Math.round(puA*r.qty),r.qAdj?r.qtyCalc:r.qty]);});
   filas.push([],["","","","","","","","Costo Directo",Math.round(cd)],
    ["","","","","","","","GG "+gg+"% + Util "+ut+"%",Math.round(tot-cd)],
    ["","","","","","","","NETO",Math.round(tot)],
