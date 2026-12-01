@@ -394,7 +394,7 @@ function calcMBA(s){
   const alfaB=+s.alfaB||1.25;                     // α: 1,25 IGU · 1,30 IRS (Ferrara) · 1,20 IGU conservador (Pangea)
   const FSB=1.8, FSC=1.5, FY_CABLE=235, KG_CABLE=1.10; // FS bulbo · FS cables · fluencia kN · kg/m cable 0,6"
   const fv=Math.PI*alfaB*(dd/1000)*rs/FSB;        // Fv adm (kN/m): capacidad admisible de bulbo por metro
-  (s.anc||[]).forEach(a=>{
+  (s.anc||[]).forEach(a=>{ pernoFix(a);
     const auto=up(nPerf/2);                      // D30 =D19/2 (automático)
     const manual=(a.cant!==""&&a.cant!=null&&+a.cant>0);
     const cant=manual?Math.round(+a.cant):auto;  // editable: vacío = automático
@@ -572,6 +572,15 @@ function calcAGH(s,c){
    El peso por metro es referencial de catálogo (Ischebeck TITAN, MAI, Dywidag);
    verificar con la ficha técnica del proveedor y la capacidad de diseño del proyecto. */
 const PERNO_TIPOS=[{n:"R32",kgm:2.9},{n:"R38",kgm:5.0},{n:"R51",kgm:7.4},{n:"T40",kgm:4.6}];
+/* El perno φ36 no existe como barra autoperforante: las líneas de tipo Perno sin modelo estándar y Ø 36
+   (o sin modelo definido) pasan a R38, que es el modelo por defecto. */
+function pernoFix(a){ if(!a||a.tipo!=="Perno")return a;
+  if(!PERNO_TIPOS.some(t=>t.n===a.perno)&&(a.perno==null||a.perno===""||(+a.dPerno||32)===36))a.perno="R38";
+  return a;}
+function setTipoAnc(p,v){ // al cambiar a Perno sin modelo estándar, queda R38 por defecto
+  const seg=p.split(".");let o=S; for(const k of seg){o=o&&o[isNaN(k)?k:+k];}
+  if(o&&v==="Perno"&&!PERNO_TIPOS.some(t=>t.n===o.perno))o.perno="R38";
+  setvs(p+".tipo",v);}
 function pernoKgm(a){const t=PERNO_TIPOS.find(x=>x.n===a.perno);return t?t.kgm:kgml(+a.dPerno||32);}
 function pernoLbl(a){const t=PERNO_TIPOS.find(x=>x.n===a.perno);return t?t.n:"φ"+(+a.dPerno||32)+"mm";}
 function selPerno(path,a,pathD){ // selector de modelo + Ø sólo si es personalizado
@@ -579,7 +588,7 @@ function selPerno(path,a,pathD){ // selector de modelo + Ø sólo si es personal
   return `<select onchange="setvs('${path}',this.value)">
     ${PERNO_TIPOS.map(t=>`<option ${a.perno===t.n?"selected":""}>${t.n}</option>`).join("")}
     <option ${std?"":"selected"}>Personalizado</option></select>${std?"":
-    `<br><select style="margin-top:3px" onchange="setv('${pathD}',this.value)">${diamBar().map(d=>`<option ${(+a.dPerno||32)===d?"selected":""}>${d}</option>`).join("")}</select>`}`;
+    `<br><select style="margin-top:3px" onchange="setv('${pathD}',this.value)">${diamBar().filter(d=>d!==36).map(d=>`<option ${(+a.dPerno||32)===d?"selected":""}>${d}</option>`).join("")}</select>`}`;
 }
 const DIAM_BARRA=[10,12,16,18,22,25,28,32,36];
 /* Traslape de barra por diámetro (m) — criterio planilla Ngenco "PA": 40·db hasta φ18 y 50·db desde φ22
@@ -701,7 +710,7 @@ function calcMSA(s){
     :((+anc.cant>0)?[{tipo:anc.tipo||"Cable",nc:+anc.nCab||4,kn:0,
         len:((+anc.lLib||0)+(+anc.lBul||0))||(+anc.L||0),cant:+anc.cant||0,dPerno:+anc.dPerno||32}]:[]);
   let ancDet=[],nAnc=0,mlAnc=0,mlLibre=0,mlBulbo=0,nCables=0,mlCable=0,mlPernoT=0,kgPernoT=0,pernoPorD={};
-  lineas.forEach(a=>{
+  lineas.forEach(a=>{ pernoFix(a);
     const tipo=a.tipo||"Cable";
     const cant=Math.round(+a.cant||0), len=+a.len||0, nc=Math.round(+a.nc||0), kn=+a.kn||0, dP=+a.dPerno||32;
     const ml=rnd(cant*len);
@@ -752,7 +761,7 @@ function calcAncLineas(s){
   const fv=Math.PI*alfaB*(dd/1000)*rs/FSB;              // Fv adm (kN/m)
   const lineas=Array.isArray(s.ancL)?s.ancL:[];
   let det=[],nAnc=0,mlAnc=0,mlLibre=0,mlBulbo=0,nCables=0,mlCable=0,mlPernoT=0,kgPernoT=0,pernoPorD={},ancCable=0;
-  lineas.forEach(a=>{
+  lineas.forEach(a=>{ pernoFix(a);
     const tipo=a.tipo||"Cable";
     const cant=Math.round(+a.cant||0), len=+a.len||0, nc=Math.round(+a.nc||0), kn=+a.kn||0;
     const ml=rnd(cant*len);
@@ -1342,7 +1351,7 @@ function goSub(s){curS=s;
 /* ════════ VERSIÓN Y ESTADO DE SINCRONIZACIÓN ════════
    El chip del encabezado indica la versión publicada de la app y si el proyecto
    abierto está guardado en la base de datos, tiene cambios pendientes o no hay conexión. */
-const APP_VER="1.76";
+const APP_VER="1.77";
 const SYNC={db:null,savedHash:null,savedAt:null,busy:false,err:""};
 const PROJ_IDS=["p_num","p_nom","p_ubi","p_cli","p_ing","p_rev","p_revn","p_fec","p_tipo","p_est","p_uf","p_gg","p_ut","p_iva"];
 function estadoHash(){                       // huella del proyecto en pantalla
@@ -1423,7 +1432,7 @@ function refreshView(){ if(curV==="apu")renderAPU(); else renderSub(); pintarSyn
 function addAncMBA(i){ // nueva línea de anclaje, hereda el tipo de la anterior
   const L=S.mba[i].anc||(S.mba[i].anc=[]);
   const u=L[L.length-1];
-  L.push(u?{tipo:u.tipo||"Cable",nc:u.nc,kn:u.kn,len:u.len,dPerno:u.dPerno||32}:{tipo:"Cable",nc:2,kn:190,len:10});
+  L.push(u?{tipo:u.tipo||"Cable",nc:u.nc,kn:u.kn,len:u.len,dPerno:u.dPerno||32,perno:PERNO_TIPOS.some(t=>t.n===u.perno)?u.perno:"R38"}:{tipo:"Cable",nc:2,kn:190,len:10,perno:"R38"});
   renderSub();
 }
 function renderMBA(){
@@ -1466,7 +1475,7 @@ function renderMBA(){
     <p style="font-size:12px;color:var(--mut);margin:2px 0 4px">Capacidad admisible de bulbo <b>Fv adm = ${fmt(c.fv,1)} kN/m</b> (π·α·Dd·qs ÷ 1,8) — Lb sugerida = CS ÷ Fv, mín. 3 m</p>
     <table style="margin-top:6px"><tr><th>Línea</th><th>Tipo</th><th>N° cables / tipo de perno</th><th>Capacidad (kN)</th><th>Longitud (m)</th><th>Cantidad (editable)</th><th class="num">ml totales</th><th>Sugerido MC${helpIco("Metodología MC Pangea 22 0326 + planilla Ferrara 2201034: n° cables = REDONDEAR.ARRIBA(To×1,5 ÷ 235 kN), mínimo 2, con cable 0,6\" ASTM A416 Gr270; Lb = To ÷ Fv adm (Bustamante, mínimo 3 m); Lt = Ll + Lb redondeado a 0,5 m. Es una sugerencia de cubicación preliminar — la memoria de cálculo del proyecto manda.")}</th><th></th></tr>
     ${c.det.map((a,j)=>`<tr><td>${j+1}</td>
-      <td><select onchange="setvs('mba.${i}.anc.${j}.tipo',this.value)">
+      <td><select onchange="setTipoAnc('mba.${i}.anc.${j}',this.value)">
         ${["Cable","Perno"].map(t=>`<option ${a.tipo===t?"selected":""}>${t}</option>`).join("")}</select></td>
       <td>${a.tipo==="Cable"?inp(`mba.${i}.anc.${j}.nc`,a.nc,1,55)
         :selPerno(`mba.${i}.anc.${j}.perno`,a,`mba.${i}.anc.${j}.dPerno`)}</td>
@@ -1974,7 +1983,7 @@ function renderMSA(){
     <p style="font-size:12px;color:var(--mut);margin:2px 0 4px">Capacidad admisible de bulbo <b>Fv adm = ${fmt(c.fv,1)} kN/m</b> (π·α·Dd·qs ÷ 1,8) — Lb sugerida = To ÷ Fv adm, mínimo 3 m</p>
     <table style="margin-top:6px"><tr><th>Línea</th><th>Tipo</th><th>N° cables / tipo de perno</th><th>To (kN)</th><th>Longitud Lt (m)</th><th>Cantidad</th><th class="num">ml perf.</th><th class="num">Lb real</th><th>Sugerido MC${helpIco("Metodología MC Pangea 22 0326 + planilla Ferrara 2201034: n° cables = REDONDEAR.ARRIBA(To×1,5 ÷ 235 kN), mínimo 2, cable 0,6 pulgadas ASTM A416 Gr270; Lb = To ÷ Fv adm (Bustamante, mínimo 3 m); Lt = Ll + Lb redondeado a 0,5 m. Es una sugerencia de cubicación preliminar — la memoria de cálculo del proyecto manda.")}</th><th></th></tr>
     ${c.ancDet.map((a,j)=>`<tr><td>${j+1}</td>
-      <td><select onchange="setvs('msa.${i}.ancL.${j}.tipo',this.value)">
+      <td><select onchange="setTipoAnc('msa.${i}.ancL.${j}',this.value)">
         ${["Cable","Perno"].map(t=>`<option ${a.tipo===t?"selected":""}>${t}</option>`).join("")}</select></td>
       <td>${a.tipo==="Cable"?inp(`msa.${i}.ancL.${j}.nc`,a.nc,1,55)
         :selPerno(`msa.${i}.ancL.${j}.perno`,a,`msa.${i}.ancL.${j}.dPerno`)}</td>
@@ -2091,7 +2100,7 @@ function renderMPA(){
     <p style="font-size:12px;color:var(--mut);margin:2px 0 4px">Capacidad admisible de bulbo <b>Fv adm = ${fmt(a.fv,1)} kN/m</b> (π·α·Dd·qs ÷ 1,8) — Lb sugerida = To ÷ Fv adm, mínimo 3 m</p>
     <table style="margin-top:6px"><tr><th>Línea</th><th>Tipo</th><th>N° cables / tipo de perno</th><th>To (kN)</th><th>Longitud Lt (m)</th><th>Cantidad</th><th class="num">ml perf.</th><th class="num">Lb real</th><th>Sugerido MC</th><th></th></tr>
     ${a.det.map((x,j)=>`<tr><td>${j+1}</td>
-      <td><select onchange="setvs('mpa.${i}.ancL.${j}.tipo',this.value)">
+      <td><select onchange="setTipoAnc('mpa.${i}.ancL.${j}',this.value)">
         ${["Cable","Perno"].map(t=>`<option ${x.tipo===t?"selected":""}>${t}</option>`).join("")}</select></td>
       <td>${x.tipo==="Cable"?inp(`mpa.${i}.ancL.${j}.nc`,x.nc,1,55)
         :selPerno(`mpa.${i}.ancL.${j}.perno`,x,`mpa.${i}.ancL.${j}.dPerno`)}</td>
