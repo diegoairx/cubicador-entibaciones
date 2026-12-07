@@ -495,11 +495,23 @@ function calcSN(s){
     kgMalla,nMallas,det,nPer,mlPer,byTipo,coplas,barMax,dados,placas,barb,barbSep,
     refOn,refFi:+s.refFi||16,refBar,nRef,mlRef,nBarra12,refLen,m3Shot};
 }
+/* Micropilotes autoperforantes. Accesorios por tipo de barra:
+   · Coplas = (tramos − 1) × cantidad, con tramos = ⌈L ÷ largo comercial de barra⌉ (3 m por defecto, editable)
+   · Bit (broca perdida) = 1 por micropilote
+   · Tuercas = tuercas por micropilote (1 por defecto: tuerca de placa; 2 con contratuerca) × cantidad */
 function calcMP(){
-  const m=S.mp; let det=[],ml=0,n=0;
-  m.per.forEach(p=>{const mli=(p.cant>0&&p.len>0)?up(p.cant*p.len):0;det.push({...p,ml:mli});ml+=mli;n+=+p.cant;});
+  const m=S.mp; let det=[],ml=0,n=0,cop=0,bits=0,tuer=0,acc={};
+  m.per.forEach(p=>{const cant=+p.cant||0, len=+p.len||0;
+    const mli=(cant>0&&len>0)?up(cant*len):0;
+    const bar=(p.barLen===""||p.barLen==null)?3:Math.max(0,+p.barLen||0);
+    const tpm=(p.tuercas===""||p.tuercas==null)?1:Math.max(0,Math.round(+p.tuercas||0));
+    const tramos=(len>0&&bar>0)?up(len/bar-1e-9):0;
+    const copi=cant>0?Math.max(0,tramos-1)*cant:0, biti=cant>0&&len>0?cant:0, tui=cant>0&&len>0?cant*tpm:0;
+    det.push({...p,ml:mli,bar,tpm,tramos,cop:copi,bits:biti,tuer:tui});
+    ml+=mli;n+=cant;cop+=copi;bits+=biti;tuer+=tui;
+    const a=acc[p.tipo]=acc[p.tipo]||{cop:0,bits:0,tuer:0}; a.cop+=copi;a.bits+=biti;a.tuer+=tui;});
   const v=m.viga, m3=rnd(v.L*v.b*v.h), kg=rnd(m3*v.cuant), mold=rnd(2*v.h*v.L);
-  return{det,ml,n,m3,kg,mold};
+  return{det,ml,n,m3,kg,mold,cop,bits,tuer,acc};
 }
 /* Fechas locales (evita el desfase UTC de toISOString en la noche en Chile) */
 const ymdLocal=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
@@ -1007,6 +1019,10 @@ function resumen(){
   const mp=calcMP(); const byT={};
   mp.det.forEach(d=>{if(d.ml>0)byT[d.tipo]=(byT[d.tipo]||0)+d.ml;});
   Object.entries(byT).forEach(([t,v])=>add("Micropilotes","Micropilote autoperforante "+t,"ml",v));
+  Object.entries(mp.acc).forEach(([t,a])=>{                       // accesorios de la barra autoperforante
+    add("Micropilotes","Coplas de empalme micropilote "+t,"un",a.cop);
+    add("Micropilotes","Bit (broca perdida) micropilote "+t,"un",a.bits);
+    add("Micropilotes","Tuerca hexagonal micropilote "+t,"un",a.tuer);});
   S.mp.placas.forEach(p=>{if(p.cant>0)add("Micropilotes",p.nom,"un",p.cant);});
   add("Micropilotes","Hormigón G-25 viga socalzado","m³",mp.m3);
   add("Micropilotes","Acero A630 viga socalzado","kg",mp.kg);
@@ -1256,9 +1272,17 @@ const PBASE={
  'Placa 200x200 e=30mm':{mat:26000,mo:3000,eq:800},
  'Placa 250x250 e=10mm':{mat:16000,mo:3000,eq:800},
 };
+/* Precios referenciales de accesorios de barras autoperforantes (CLP por unidad; ajustar en el APU según cotización) */
+const ACC_MP={R25:[6000,18000,4000],R32:[9000,25000,5000],R38:[14000,35000,8000],R51:[22000,55000,12000],
+  T30:[12000,30000,7000],T40:[15000,38000,9000],T52:[28000,70000,16000],T76:[55000,120000,28000],T103:[110000,220000,50000]};
+function accMP(tipo){ const m=String(tipo).match(/^([RT])(\d+)/); const k=m?m[1]+m[2]:"", d=m?+m[2]:51;
+  const t=ACC_MP[k]; return t?{cop:t[0],bit:t[1],tue:t[2]}:{cop:Math.round(d*430),bit:Math.round(d*1080),tue:Math.round(d*235)};}
 function basePrice(key){
   if(PBASE[key])return {...PBASE[key]};
   if(/\(cantidad de (piezas|anclajes)\)$/.test(key))return{mat:0,mo:0,eq:0}; // informativa: el costo va en los ml
+  { const m=key.match(/^(Coplas de empalme|Bit \(broca perdida\)|Tuerca hexagonal) micropilote (.+)$/);
+    if(m){const a=accMP(m[2]); return m[1].startsWith("Coplas")?{mat:a.cop,mo:1500,eq:500}
+      :m[1].startsWith("Bit")?{mat:a.bit,mo:0,eq:0}:{mat:a.tue,mo:1000,eq:0};} }
   if(key.startsWith("Anclaje de perno")){   // barra + perforación + inyección, por metro lineal
     const d=parseFloat(key.replace(/\D+/g," ").trim())||32;
     return{mat:Math.round(kgml(d)*1400+2000),mo:9500,eq:14500};
@@ -1357,7 +1381,7 @@ function goSub(s){curS=s;
 /* ════════ VERSIÓN Y ESTADO DE SINCRONIZACIÓN ════════
    El chip del encabezado indica la versión publicada de la app y si el proyecto
    abierto está guardado en la base de datos, tiene cambios pendientes o no hay conexión. */
-const APP_VER="1.78";
+const APP_VER="1.79";
 const SYNC={db:null,savedHash:null,savedAt:null,busy:false,err:""};
 const PROJ_IDS=["p_num","p_nom","p_ubi","p_cli","p_ing","p_rev","p_revn","p_fec","p_tipo","p_est","p_uf","p_gg","p_ut","p_iva"];
 function estadoHash(){                       // huella del proyecto en pantalla
@@ -1681,16 +1705,27 @@ function renderSN(){
 /* ═════════════════ RENDER: MICROPILOTES ═════════════════ */
 function renderMP(){
   const c=calcMP(); const m=S.mp;
-  let h=`<table><tr><th>Micropilote</th><th>Capacidad (kN)</th><th>Cantidad</th><th>Longitud (m)</th><th class="num">ml totales</th><th></th></tr>
+  let h=`<div style="overflow-x:auto"><table><tr><th>Micropilote</th><th>Capacidad (kN)</th><th>Cantidad</th><th>Longitud (m)</th><th>Barra (m)${helpIco("Largo comercial de cada tramo de barra autoperforante (3 m estándar; también 2, 4 o 6 m). Define las coplas: tramos = ⌈L ÷ barra⌉, coplas = tramos − 1 por micropilote.")}</th><th class="num">ml totales</th><th class="num">Coplas</th><th class="num">Bits${helpIco("Bit o broca perdida: 1 por micropilote (queda en el fondo de la perforación).")}</th><th>Tuercas / mp${helpIco("Tuercas hexagonales por micropilote: 1 = tuerca de placa; 2 si lleva contratuerca.")}</th><th class="num">Tuercas</th><th></th></tr>
   ${c.det.map((p,j)=>`<tr>
     <td><select style="width:90px" onchange="setv('mp.per.${j}.tipo',this.value)">${PERNOS.map(t=>`<option ${p.tipo===t?"selected":""}>${t}</option>`).join("")}</select></td>
     <td>${inp(`mp.per.${j}.kn`,p.kn,10,70)}</td>
     <td>${inp(`mp.per.${j}.cant`,p.cant,1,60)}</td>
     <td>${inp(`mp.per.${j}.len`,p.len,0.5,70)}</td>
+    <td>${inp(`mp.per.${j}.barLen`,p.bar,0.5,55)}</td>
     <td class="num">${fmt(p.ml,0)}</td>
+    <td class="num" title="${p.tramos} tramo${p.tramos===1?"":"s"} de ${fmt(p.bar,1)} m por micropilote">${fmt(p.cop,0)}<br><span style="font-size:10.5px;color:var(--mut)">${Math.max(0,p.tramos-1)} / mp</span></td>
+    <td class="num">${fmt(p.bits,0)}</td>
+    <td>${inp(`mp.per.${j}.tuercas`,p.tpm,1,50)}</td>
+    <td class="num">${fmt(p.tuer,0)}</td>
     <td><button class="btn warn sm" onclick="S.mp.per.splice(${j},1);renderSub()">✕</button></td></tr>`).join("")}
-  <tr class="res"><td colspan="2">TOTAL</td><td>${c.n}</td><td></td><td class="num">${fmt(c.ml,0)} ml</td><td></td></tr></table>
-  <button class="btn ghost sm" style="margin-top:8px" onclick="S.mp.per.push({tipo:'R51N',kn:630,cant:4,len:12});renderSub()">+ Tipo de micropilote</button>
+  <tr class="res"><td colspan="2">TOTAL</td><td>${c.n}</td><td></td><td></td><td class="num">${fmt(c.ml,0)} ml</td><td class="num">${fmt(c.cop,0)} un</td><td class="num">${fmt(c.bits,0)} un</td><td></td><td class="num">${fmt(c.tuer,0)} un</td><td></td></tr></table></div>
+  <button class="btn ghost sm" style="margin-top:8px" onclick="S.mp.per.push({tipo:'R51N',kn:630,cant:4,len:12,barLen:3,tuercas:1});renderSub()">+ Tipo de micropilote</button>
+  <div class="kpi">
+    <div><b>${fmt(c.cop,0)}</b><span>coplas de empalme</span></div>
+    <div><b>${fmt(c.bits,0)}</b><span>bits (broca perdida)</span></div>
+    <div><b>${fmt(c.tuer,0)}</b><span>tuercas hexagonales</span></div>
+  </div>
+  <p class="note">Accesorios por tipo de barra: <b>coplas</b> = (tramos − 1) × cantidad, con tramos = ⌈L ÷ largo de barra⌉; <b>bit</b> (broca perdida) = 1 por micropilote; <b>tuercas</b> = tuercas por micropilote × cantidad. Se agregan como partidas propias en el Cuadro Resumen y el APU, con precio referencial por tipo de barra (ajústalo en el APU según cotización del proveedor).</p>
   <h2 style="margin-top:20px">Placas de apoyo</h2>
   <table><tr><th>Placa</th><th>Cantidad</th><th></th></tr>
   ${m.placas.map((p,j)=>`<tr><td><input value="${p.nom}" style="max-width:280px" onchange="setv('mp.placas.${j}.nom',this.value)"></td>
