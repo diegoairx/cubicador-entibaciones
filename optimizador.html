@@ -331,6 +331,20 @@ function patternsOf(bars){
   return [...map.values()].sort((a,b)=>b.bar.size-a.bar.size||b.count-a.count);
 }
 
+// resumen de compra: perfiles (barras) a comprar por perfil y largo comercial
+function resumenCompra(results){
+  const m=new Map();
+  results.forEach(({g,r})=>{
+    const add=(n,L)=>{ if(!(n>0)||!(L>0))return; const k=g.perfil+'|'+g.kgm+'|'+L;
+      if(!m.has(k))m.set(k,{perfil:g.perfil,kgm:+g.kgm,L:+L,n:0}); m.get(k).n+=n; };
+    add(r.n1,g.S); add(r.n2,g.alt);
+  });
+  const rows=[...m.values()].map(x=>({...x,ml:x.n*x.L,kg:x.n*x.L*x.kgm}))
+    .sort((a,b)=>a.perfil.localeCompare(b.perfil,'es',{numeric:true})||a.kgm-b.kgm||b.L-a.L);
+  const stock=results.reduce((a,{r})=>a+(r.stockUsed||0),0);
+  return {rows,n:rows.reduce((a,x)=>a+x.n,0),ml:rows.reduce((a,x)=>a+x.ml,0),kg:rows.reduce((a,x)=>a+x.kg,0),stock};
+}
+
 // ---------- UI ----------
 let chart=null;
 function run(){
@@ -368,7 +382,12 @@ function run(){
     `Desglose de compra — ${desg}. Sobre-compra vs diseño: <b>${fmt(tKg-tKgDis)} kg (${fm2((tKg-tKgDis)/tKgDis*100)}%)</b>. Los diseños que comparten perfil y peso se combinaron en una sola optimización de corte.`;
 
   // orden por grupo
-  let oz='';
+  const RC=resumenCompra(results);
+  let oz=`<h3>Cuadro resumen — perfiles a comprar</h3>
+    <table><tr><th>Perfil</th><th>kg/m</th><th>Cantidad</th><th>Largo</th><th>Total ml</th><th>Total kg</th></tr>
+    ${RC.rows.map(x=>`<tr><td><b>${x.perfil}</b></td><td>${fm2(x.kgm)}</td><td>${fmt(x.n)} perfil${x.n===1?'':'es'}</td><td>${fm2(x.L)} m</td><td>${fm2(x.ml)} ml</td><td>${fmt(x.kg)} kg</td></tr>`).join('')}
+    <tr><td colspan="2"><b>TOTAL</b></td><td><b>${fmt(RC.n)} perfiles</b></td><td></td><td><b>${fm2(RC.ml)} ml</b></td><td><b>${fmt(RC.kg)} kg</b></td></tr></table>
+    ${RC.stock?`<p class="note">Además se utilizan ${fmt(RC.stock)} barra(s) de stock propio (no se compran).</p>`:''}`;
   results.forEach(({g,r})=>{
     const pats=patternsOf(r.bars);
     let rows='';
@@ -445,10 +464,10 @@ function pdfHeader(doc,PW,M,title,sub1,sub2,h){
   doc.text(sub1,tx,h*0.62);
   if(sub2) doc.text(sub2,tx,h*0.82);
 }
-function pdfFooter(doc,PW,M,fecha,pg){
+function pdfFooter(doc,PW,M,fecha,pg,tot){
   doc.setFillColor(...C.marine); doc.rect(0,285,PW,12,'F');
   doc.setTextColor(255,255,255); doc.setFontSize(7);
-  doc.text(`Servicios y Maquinarias Ngenco SpA · contacto@ngencospa.com · www.ngencospa.com · ${fecha} · Página ${pg} de 2`,M,292);
+  doc.text(`Servicios y Maquinarias Ngenco SpA · contacto@ngencospa.com · www.ngencospa.com · ${fecha} · Página ${pg} de ${tot||2}`,M,292);
 }
 function genPDF(){
   if(!window.__last){run();}
@@ -519,7 +538,6 @@ function genPDF(){
       `Material: ${F(P.tMat)} ml comprados${P.tInvU?` (+ stock propio)`:''} vs ${F2(P.tMat-P.tWaste)} ml de diseño — desperdicio ${F2(P.tWaste)} m (${F2(P.tWaste/P.tMat*100)}%). Acero: ${F(P.tKg)} kg a $${F(P.pk)}/kg = $${F(P.tCost)}. El plan requiere ${F(P.tWelds)} uniones soldadas en taller.`,UW);
     doc.text(bal,M,y);
   }
-  pdfFooter(doc,PW,M,fecha,1);
 
   // ===== PÁGINA 2: LAYOUT =====
   doc.addPage();
@@ -537,7 +555,12 @@ function genPDF(){
   const countRows=(list)=>{let cur=0,rw=list.length?1:0;
     list.forEach(b=>{if(cur+b.size>STRIP+0.001){cur=0;rw++;} cur+=b.size;}); return rw;};
   let totRows=0; P.results.forEach(({r})=>{totRows+=countRows(r.bars);});
-  const availH=262-y2-P.results.length*6-18;
+  // cuadro resumen de compra al final del layout (si no cabe, va en una página adicional)
+  const RC=resumenCompra(P.results);
+  const RCH=9+5.2*(RC.rows.length+2)+(RC.stock?4.5:0);
+  const rcEnPag2=RCH<=95;
+  const resH=rcEnPag2?RCH+3:0, yLim=268-resH;
+  const availH=262-y2-P.results.length*6-18-resH;
   let PITCH=Math.min(8.3,availH/Math.max(totRows,1));
   let grouped=false;
   if(PITCH<3.4){grouped=true; PITCH=8.3;}
@@ -565,7 +588,7 @@ function genPDF(){
       let cursor=0, n=1;
       r.bars.forEach(b=>{
         if(cursor+b.size>STRIP+0.001){cursor=0; rowY+=PITCH;}
-        if(rowY>268) return;
+        if(rowY>yLim) return;
         const x=M+cursor*sc;
         doc.setTextColor(...C.muted); doc.setFont('helvetica','bold'); doc.setFontSize(Math.min(5,BH));
         doc.text((b.type==='stock'?'S':'C')+(n++),x+0.8,rowY-0.8);
@@ -575,7 +598,7 @@ function genPDF(){
       rowY+=PITCH+3.5;
     }else{
       patternsOf(r.bars).forEach(pt=>{
-        if(rowY>268) return;
+        if(rowY>yLim) return;
         drawSegBar(M,rowY,pt.bar);
         doc.setTextColor(...C.ink); doc.setFont('helvetica','bold'); doc.setFontSize(7);
         doc.text(`× ${F(pt.count)}`,M+pt.bar.size*sc+3,rowY+BH*0.7);
@@ -584,13 +607,36 @@ function genPDF(){
       rowY+=3.5;
     }
   });
-  const yT=Math.min(rowY,266);
+  const yT=Math.min(rowY,266-resH);
   doc.setFillColor(...C.bgrow); doc.setDrawColor(...C.grey); doc.roundedRect(M,yT,UW,13,1.5,1.5,'FD');
   doc.setTextColor(...C.ink); doc.setFont('helvetica','bold'); doc.setFontSize(7.8);
   doc.text(`TOTALES:  ${F(P.tPz)} piezas · ${F(P.tB1+P.tB2)} barras compradas (${F(P.tKg)} kg) · ${F(P.tWelds)} uniones · Desperdicio ${F2(P.tWaste)} m (${F2(P.tWaste/P.tMat*100)}%)`,M+4,yT+5);
   doc.setFont('helvetica','normal'); doc.setFontSize(6.8); doc.setTextColor(...C.muted);
   doc.text(`Barras a escala (regla en metros). Borde azul = barra física. Tramos * se empalman para completar la pieza de diseño. ${grouped?'Vista agrupada por patrón (× cantidad). ':''}Verificar EP de soldadura.`,M+4,yT+9.8);
-  pdfFooter(doc,PW,M,fecha,2);
+  // ===== CUADRO RESUMEN: PERFILES A COMPRAR =====
+  let yR=yT+13+5;
+  if(!rcEnPag2){ doc.addPage();
+    pdfHeader(doc,PW,M,'CUADRO RESUMEN DE COMPRA DE PERFILES',`${P.proj} · ${F(RC.n)} perfiles · ${F(RC.kg)} kg · ${fecha}`,null,22); yR=32; }
+  doc.setTextColor(...C.marine); doc.setFont('helvetica','bold'); doc.setFontSize(9.5);
+  doc.text('CUADRO RESUMEN — PERFILES A COMPRAR',M,yR); yR+=3;
+  const rcW=[54,22,30,24,26,26], rcA=['left','right','right','right','right','right'];
+  const rcRow=(cells,tipo)=>{ let x=M; const h=5.2;
+    if(yR+h>281){doc.addPage(); yR=20;}
+    cells.forEach((c,ci)=>{
+      if(tipo==='h'){doc.setFillColor(...C.marine);doc.setTextColor(255,255,255);doc.setFont('helvetica','bold');}
+      else if(tipo==='t'){doc.setFillColor(232,243,251);doc.setTextColor(...C.marine);doc.setFont('helvetica','bold');}
+      else{doc.setFillColor(...(tipo%2?C.bgrow:[255,255,255]));doc.setTextColor(...C.ink);doc.setFont('helvetica',ci===0?'bold':'normal');}
+      doc.setDrawColor(...C.grey); doc.setLineWidth(0.2); doc.rect(x,yR,rcW[ci],h,'FD'); doc.setFontSize(7.4);
+      doc.text(String(c),rcA[ci]==='left'?x+1.8:x+rcW[ci]-1.8,yR+3.6,{align:rcA[ci]}); x+=rcW[ci];});
+    yR+=h; };
+  rcRow(['Perfil','kg/m','Cantidad','Largo','Total ml','Total kg'],'h');
+  RC.rows.forEach((x,i)=>rcRow([x.perfil,F2(x.kgm),F(x.n)+(x.n===1?' perfil':' perfiles'),F2(x.L)+' m',F2(x.ml)+' ml',F(x.kg)+' kg'],i));
+  rcRow(['TOTAL','',F(RC.n)+' perfiles','',F2(RC.ml)+' ml',F(RC.kg)+' kg'],'t');
+  if(RC.stock){doc.setFont('helvetica','italic');doc.setFontSize(6.8);doc.setTextColor(...C.muted);
+    doc.text(`Además se utilizan ${F(RC.stock)} barra(s) de stock propio (no se compran).`,M,yR+3.6);}
+  // pies de página con numeración real
+  const NP=doc.getNumberOfPages();
+  for(let i=1;i<=NP;i++){doc.setPage(i); pdfFooter(doc,PW,M,fecha,i,NP);}
   doc.save(`Informe_Optimizacion_${P.proj.replace(/\s+/g,'_')}.pdf`);
 }
 
